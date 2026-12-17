@@ -5,6 +5,7 @@
 
 # Data and local artefacts
 data/
+exports/
 *.db
 *.db-wal
 *.db-shm
