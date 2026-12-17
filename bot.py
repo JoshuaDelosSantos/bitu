@@ -1,52 +1,148 @@
+import asyncio
+import html
 import logging
+import re
 
-from anthropic import AsyncAnthropic
 from telegram import Update
-from telegram.ext import Application, ContextTypes, MessageHandler, CommandHandler, filters
+from telegram.constants import ChatAction, ParseMode
+from telegram.error import BadRequest
+from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 import config
 import db
+from digest import generate_digest
+from intent import classify
 
 # httpx logs full request URLs at INFO, which would include the bot token
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("bitu")
 
-claude = AsyncAnthropic(api_key=config.ANTHROPIC_API_KEY)
-MAX_ECHO_CHARS = 3900
+TELEGRAM_LIMIT = 4000
+busy_chats: set[int] = set()
+
+HELP_TEXT = (
+    "Send me any topic and I'll write a short, sourced update on it.\n"
+    "Examples: AI, world news, Sydney property market\n\n"
+    "/me - your settings and usage\n"
+    "/help - this message"
+)
 
 
-async def count_tokens(text: str) -> int | None:
-    try:
-        result = await claude.messages.count_tokens(
-            model=config.INTENT_MODEL,
-            messages=[{"role": "user", "content": text}],
-        )
-        return result.input_tokens
-    except Exception:
-        log.exception("token count failed")
-        return None
+def usage_line(tokens_in: int, tokens_out: int, searches: int) -> str:
+    return f"tokens in {tokens_in:,} · out {tokens_out:,} · searches {searches}"
+
+
+def split_message(text: str) -> list[str]:
+    chunks: list[str] = []
+    current = ""
+    for block in text.split("\n\n"):
+        if current and len(current) + len(block) + 2 > TELEGRAM_LIMIT:
+            chunks.append(current)
+            current = ""
+        current = f"{current}\n\n{block}" if current else block
+    chunks.append(current)
+    return [c[:TELEGRAM_LIMIT] for c in chunks]
+
+
+async def send_html(message, text: str) -> None:
+    for chunk in split_message(text):
+        try:
+            await message.reply_text(
+                chunk, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+            )
+        except BadRequest:
+            # Model produced HTML Telegram rejects: send it as plain text instead
+            log.warning("HTML rejected by Telegram, falling back to plain text")
+            await message.reply_text(html.unescape(re.sub(r"<[^>]+>", "", chunk)))
+
+
+async def keep_typing(chat) -> None:
+    while True:
+        await chat.send_action(ChatAction.TYPING)
+        await asyncio.sleep(4)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text("Bitu is up. Send me a message and I'll echo it back.")
+    await update.message.reply_text("Bitu is up.\n\n" + HELP_TEXT)
 
 
-async def echo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(HELP_TEXT)
+
+
+async def me(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat_id = update.message.chat_id
+    db.upsert_user(chat_id, update.effective_user.username)
+    user = db.get_user(chat_id)
+    subs = db.list_subscriptions(chat_id)
+    usage = db.usage_last_30_days(chat_id)
+
+    lines = [
+        "Your settings",
+        f"Time zone: {user['tz'] or config.DEFAULT_TZ + ' (default)'}",
+        "Topics:",
+    ]
+    if subs:
+        for s in subs:
+            state = "" if s["enabled"] else " (paused)"
+            items = f", {s['max_items']} items" if s["max_items"] else ""
+            lines.append(f"  • {s['topic']} - {s['schedule']}{items}{state}")
+    else:
+        lines.append("  none yet (scheduled updates are coming)")
+    lines += [
+        "",
+        f"Last 30 days: {usage['digests']} digests",
+        usage_line(usage["tokens_in"], usage["tokens_out"], usage["searches"]),
+    ]
+    await update.message.reply_text("\n".join(lines))
+
+
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.message
     chat_id = message.chat_id
-    text = message.text[:MAX_ECHO_CHARS]
+    text = message.text
 
-    db.upsert_user(chat_id, update.effective_user.username)
-    tokens = await count_tokens(text)
-    db.save_message(chat_id, "user", text, tokens)
+    if chat_id in busy_chats:
+        await message.reply_text("Still working on your last request.")
+        return
+    if db.deliveries_last_hour(chat_id) >= config.MAX_DIGESTS_PER_HOUR:
+        await message.reply_text("That's the hourly limit for updates. Try again a bit later.")
+        return
 
-    # The reply is the same text, so its token count is identical
-    reply = text
-    if tokens is not None:
-        reply += f"\n\n— tokens in: {tokens} · out: {tokens}"
-    await message.reply_text(reply)
-    db.save_message(chat_id, "assistant", text, tokens)
+    busy_chats.add(chat_id)
+    typing = asyncio.create_task(keep_typing(message.chat))
+    topic = text
+    try:
+        db.upsert_user(chat_id, update.effective_user.username)
+        history = db.recent_messages(chat_id, config.CONTEXT_MESSAGES)
+        db.save_message(chat_id, "user", text, None)
+
+        intent = await classify(text, history)
+        if intent.kind != "digest":
+            await message.reply_text(HELP_TEXT)
+            return
+        topic = intent.topic
+
+        recent = db.recent_headlines(chat_id, topic)
+        digest = await generate_digest(topic, recent_headlines=recent)
+        if not digest.text:
+            raise RuntimeError("empty digest")
+
+        tokens_in = intent.tokens_in + digest.tokens_in
+        tokens_out = intent.tokens_out + digest.tokens_out
+        footer = f"\n\n<i>{usage_line(tokens_in, tokens_out, digest.searches)}</i>"
+        await send_html(message, digest.text + footer)
+
+        db.log_delivery(chat_id, topic, digest.text, tokens_in, tokens_out, digest.searches)
+        db.save_message(chat_id, "assistant", digest.text, tokens_out)
+    except Exception as exc:
+        log.exception("request failed")
+        db.log_delivery(chat_id, topic[: config.MAX_TOPIC_LENGTH], None, None, None, None, str(exc)[:200])
+        await message.reply_text("Something went wrong generating that. Please try again shortly.")
+    finally:
+        typing.cancel()
+        busy_chats.discard(chat_id)
 
 
 def main() -> None:
@@ -56,9 +152,11 @@ def main() -> None:
     db.init()
     allowed = filters.ChatType.PRIVATE & filters.Chat(chat_id=list(config.ALLOWED_CHAT_IDS))
 
-    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
+    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).concurrent_updates(True).build()
     app.add_handler(CommandHandler("start", start, filters=allowed))
-    app.add_handler(MessageHandler(allowed & filters.TEXT & ~filters.COMMAND, echo))
+    app.add_handler(CommandHandler("help", help_command, filters=allowed))
+    app.add_handler(CommandHandler("me", me, filters=allowed))
+    app.add_handler(MessageHandler(allowed & filters.TEXT & ~filters.COMMAND, handle_text))
     log.info("Starting bot (allowlist size: %d)", len(config.ALLOWED_CHAT_IDS))
     app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
