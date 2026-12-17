@@ -54,6 +54,18 @@
   - `docker compose exec bitu python logs.py --last 30d --csv exports/logs.csv`
 - Dates are shown in `DEFAULT_TZ` (stored as UTC). The terminal view shortens text. The CSV has the full query and output
 - `exports/` is git-ignored because it holds your queries and digests. `LOG_QUERY_MAX_CHARS` in `config.py` caps stored query length
+- Retention: `LOG_RETENTION_DAYS` in `config.py` (default 30, `0` keeps forever). Old rows are deleted at startup and every 6 hours
+- Retention applies to the `logs` table only. `deliveries` (dedupe and usage totals) and `messages` (chat history) also hold query and digest text
+
+## Deploy and persistence
+- On the Pi: clone the repo, create `.env`, then `docker compose up -d --build`
+- Update: `git pull && docker compose up -d --build`. Prompt edits apply without a rebuild
+- The database lives in the Docker volume `bitu_bitu-data`. It survives rebuilds, updates, container recreation and reboots
+- It is deleted by `docker compose down -v`, `docker volume rm` and `docker system prune --volumes`
+- The volume is per machine. Your Mac's data does not move to the Pi, and `.env` is not in git
+- Reboots: `restart: unless-stopped` brings the bot back when Docker starts. Check `systemctl is-enabled docker`. A manual `docker compose stop` stays stopped
+- Messages sent while the bot was down are ignored, not answered later
+- Back up the database now and then: `docker compose cp bitu:/app/data/bitu.db ./exports/bitu-backup.db`
 
 ## Project layout
 - `bot.py`: Telegram handlers and message sending
