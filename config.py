@@ -52,6 +52,15 @@ WEB_SEARCH_BLOCKED_DOMAINS = [
 RECENT_HEADLINES_DAYS = 3
 RECENT_HEADLINES_MAX = 40
 
+# List prices, USD per million tokens (cache_write = 5 minute cache).
+# Source: platform.claude.com/docs/en/about-claude/pricing. Update when models or prices change.
+# A model missing from this table shows no cost rather than a guess.
+PRICING_PER_MTOK = {
+    "claude-sonnet-5-5": {"input": 2.00, "output": 10.00, "cache_write": 2.50, "cache_read": 0.10},
+    "claude-haiku-4-5": {"input": 1.00, "output": 5.00, "cache_write": 1.25, "cache_read": 0.10},
+}
+WEB_SEARCH_USD_PER_SEARCH = 0.01
+
 # Paths
 DB_PATH = Path(os.environ.get("DB_PATH", BASE_DIR / "data" / "bitu.db"))
 PROMPTS_DIR = BASE_DIR / "prompts"
