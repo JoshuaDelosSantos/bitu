@@ -1,9 +1,12 @@
 import html
+import logging
 import re
 import sqlite3
 from contextlib import closing
 
 import config
+
+log = logging.getLogger("bitu")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -45,6 +48,23 @@ CREATE TABLE IF NOT EXISTS deliveries (
     sent_at         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_deliveries_chat ON deliveries(chat_id, sent_at);
+CREATE TABLE IF NOT EXISTS logs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    chat_id    INTEGER NOT NULL,
+    username   TEXT,
+    event      TEXT NOT NULL,
+    query      TEXT,
+    topic      TEXT,
+    output     TEXT,
+    tokens_in  INTEGER,
+    tokens_out INTEGER,
+    searches   INTEGER,
+    cost_usd   REAL,
+    error      TEXT,
+    duration_s REAL
+);
+CREATE INDEX IF NOT EXISTS idx_logs_created ON logs(created_at);
 """
 
 
@@ -80,6 +100,52 @@ def save_message(chat_id: int, role: str, content: str, tokens: int | None) -> N
             "INSERT INTO messages (chat_id, role, content, tokens) VALUES (?, ?, ?, ?)",
             (chat_id, role, content, tokens),
         )
+
+
+LOG_EVENTS = ("ok", "error", "other", "rate_limited", "blocked", "command")
+
+
+def log_event(
+    chat_id: int,
+    username: str | None,
+    event: str,
+    query: str | None,
+    *,
+    topic: str | None = None,
+    output: str | None = None,
+    tokens_in: int | None = None,
+    tokens_out: int | None = None,
+    searches: int | None = None,
+    cost_usd: float | None = None,
+    error: str | None = None,
+    duration_s: float | None = None,
+) -> None:
+    """One row per request, whatever the outcome. Never raises: logging must not break replies."""
+    assert event in LOG_EVENTS, event
+    try:
+        with closing(_connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO logs (chat_id, username, event, query, topic, output, tokens_in, "
+                "tokens_out, searches, cost_usd, error, duration_s) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    chat_id, username, event,
+                    query[: config.LOG_QUERY_MAX_CHARS] if query else query,
+                    topic, output, tokens_in, tokens_out, searches, cost_usd, error, duration_s,
+                ),
+            )
+    except Exception:
+        log.exception("failed to write log row")
+
+
+def query_logs(since_utc: str) -> list[dict]:
+    """Rows at or after since_utc ('YYYY-MM-DD HH:MM:SS', UTC), oldest first."""
+    with closing(_connect()) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT * FROM logs WHERE created_at >= ? ORDER BY id", (since_utc,)
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def recent_messages(chat_id: int, limit: int) -> list[dict]:
