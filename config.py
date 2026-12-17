@@ -38,6 +38,8 @@ MAX_TOPIC_LENGTH = 100
 MAX_DIGESTS_PER_HOUR = 6
 SPEND_CAP_USD_MONTHLY = 10.0
 LOG_QUERY_MAX_CHARS = 1000
+# Request logs older than this are deleted automatically. 0 = keep forever.
+LOG_RETENTION_DAYS = 30
 
 # Past messages sent to the intent model as context. 0 = every message stands alone.
 CONTEXT_MESSAGES = 0
