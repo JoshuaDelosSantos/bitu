@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
     tokens_in       INTEGER,
     tokens_out      INTEGER,
     searches        INTEGER,
+    cost_usd        REAL,
     error           TEXT,
     sent_at         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -58,6 +59,10 @@ def init() -> None:
     with closing(_connect()) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        # Databases created before cost tracking lack this column
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(deliveries)")]
+        if "cost_usd" not in columns:
+            conn.execute("ALTER TABLE deliveries ADD COLUMN cost_usd REAL")
 
 
 def upsert_user(chat_id: int, username: str | None) -> None:
@@ -95,14 +100,15 @@ def log_delivery(
     tokens_in: int | None,
     tokens_out: int | None,
     searches: int | None,
+    cost_usd: float | None = None,
     error: str | None = None,
     subscription_id: int | None = None,
 ) -> None:
     with closing(_connect()) as conn, conn:
         conn.execute(
             "INSERT INTO deliveries (subscription_id, chat_id, topic, text, tokens_in, "
-            "tokens_out, searches, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (subscription_id, chat_id, topic, text, tokens_in, tokens_out, searches, error),
+            "tokens_out, searches, cost_usd, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (subscription_id, chat_id, topic, text, tokens_in, tokens_out, searches, cost_usd, error),
         )
 
 
@@ -157,8 +163,14 @@ def usage_last_30_days(chat_id: int) -> dict:
     with closing(_connect()) as conn:
         row = conn.execute(
             "SELECT COUNT(*), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0), "
-            "COALESCE(SUM(searches), 0) FROM deliveries "
+            "COALESCE(SUM(searches), 0), COALESCE(SUM(cost_usd), 0) FROM deliveries "
             "WHERE chat_id = ? AND error IS NULL AND sent_at > datetime('now', '-30 days')",
             (chat_id,),
         ).fetchone()
-    return {"digests": row[0], "tokens_in": row[1], "tokens_out": row[2], "searches": row[3]}
+    return {
+        "digests": row[0],
+        "tokens_in": row[1],
+        "tokens_out": row[2],
+        "searches": row[3],
+        "cost_usd": row[4],
+    }
