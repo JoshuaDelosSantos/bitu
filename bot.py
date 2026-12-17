@@ -12,6 +12,7 @@ import config
 import db
 from digest import generate_digest
 from intent import classify
+from pricing import add_costs
 
 # httpx logs full request URLs at INFO, which would include the bot token
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -29,8 +30,9 @@ HELP_TEXT = (
 )
 
 
-def usage_line(tokens_in: int, tokens_out: int, searches: int) -> str:
-    return f"tokens in {tokens_in:,} · out {tokens_out:,} · searches {searches}"
+def usage_line(tokens_in: int, tokens_out: int, searches: int, cost_usd: float | None) -> str:
+    line = f"tokens in {tokens_in:,} · out {tokens_out:,} · searches {searches}"
+    return f"{line} · ~${cost_usd:.3f}" if cost_usd is not None else line
 
 
 def split_message(text: str) -> list[str]:
@@ -93,7 +95,7 @@ async def me(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     lines += [
         "",
         f"Last 30 days: {usage['digests']} digests",
-        usage_line(usage["tokens_in"], usage["tokens_out"], usage["searches"]),
+        usage_line(usage["tokens_in"], usage["tokens_out"], usage["searches"], usage["cost_usd"]),
     ]
     await update.message.reply_text("\n".join(lines))
 
@@ -131,14 +133,17 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         tokens_in = intent.tokens_in + digest.tokens_in
         tokens_out = intent.tokens_out + digest.tokens_out
-        footer = f"\n\n<i>{usage_line(tokens_in, tokens_out, digest.searches)}</i>"
+        cost = add_costs(intent.cost_usd, digest.cost_usd)
+        footer = f"\n\n<i>{usage_line(tokens_in, tokens_out, digest.searches, cost)}</i>"
         await send_html(message, digest.text + footer)
 
-        db.log_delivery(chat_id, topic, digest.text, tokens_in, tokens_out, digest.searches)
+        db.log_delivery(chat_id, topic, digest.text, tokens_in, tokens_out, digest.searches, cost)
         db.save_message(chat_id, "assistant", digest.text, tokens_out)
     except Exception as exc:
         log.exception("request failed")
-        db.log_delivery(chat_id, topic[: config.MAX_TOPIC_LENGTH], None, None, None, None, str(exc)[:200])
+        db.log_delivery(
+            chat_id, topic[: config.MAX_TOPIC_LENGTH], None, None, None, None, error=str(exc)[:200]
+        )
         await message.reply_text("Something went wrong generating that. Please try again shortly.")
     finally:
         typing.cancel()
