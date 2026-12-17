@@ -2,6 +2,7 @@ import asyncio
 import html
 import logging
 import re
+import time
 
 from telegram import Update
 from telegram.constants import ChatAction, ParseMode
@@ -66,14 +67,17 @@ async def keep_typing(chat) -> None:
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    log_command(update)
     await update.message.reply_text("Bitu is up.\n\n" + HELP_TEXT)
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    log_command(update)
     await update.message.reply_text(HELP_TEXT)
 
 
 async def me(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    log_command(update)
     chat_id = update.message.chat_id
     db.upsert_user(chat_id, update.effective_user.username)
     user = db.get_user(chat_id)
@@ -100,29 +104,61 @@ async def me(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text("\n".join(lines))
 
 
+def log_command(update: Update) -> None:
+    db.log_event(
+        update.message.chat_id, update.effective_user.username, "command", update.message.text
+    )
+
+
+async def log_blocked(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Strangers get no reply, but the attempt is recorded."""
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+    if chat is None:
+        return
+    query = (message.text if message and message.text else "(non-text)")
+    db.log_event(chat.id, user.username if user else None, "blocked", query)
+
+
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.message
     chat_id = message.chat_id
     text = message.text
+    username = update.effective_user.username
+    started = time.monotonic()
+
+    def record(event: str, **fields) -> None:
+        db.log_event(
+            chat_id, username, event, text, duration_s=round(time.monotonic() - started, 2), **fields
+        )
 
     if chat_id in busy_chats:
         await message.reply_text("Still working on your last request.")
+        record("rate_limited", error="busy")
         return
     if db.deliveries_last_hour(chat_id) >= config.MAX_DIGESTS_PER_HOUR:
         await message.reply_text("That's the hourly limit for updates. Try again a bit later.")
+        record("rate_limited", error="hourly limit")
         return
 
     busy_chats.add(chat_id)
     typing = asyncio.create_task(keep_typing(message.chat))
-    topic = text
+    topic = None
     try:
-        db.upsert_user(chat_id, update.effective_user.username)
+        db.upsert_user(chat_id, username)
         history = db.recent_messages(chat_id, config.CONTEXT_MESSAGES)
         db.save_message(chat_id, "user", text, None)
 
         intent = await classify(text, history)
         if intent.kind != "digest":
             await message.reply_text(HELP_TEXT)
+            record(
+                "other",
+                tokens_in=intent.tokens_in,
+                tokens_out=intent.tokens_out,
+                cost_usd=intent.cost_usd,
+            )
             return
         topic = intent.topic
 
@@ -139,11 +175,22 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         db.log_delivery(chat_id, topic, digest.text, tokens_in, tokens_out, digest.searches, cost)
         db.save_message(chat_id, "assistant", digest.text, tokens_out)
+        record(
+            "ok",
+            topic=topic,
+            output=digest.text,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            searches=digest.searches,
+            cost_usd=cost,
+        )
     except Exception as exc:
         log.exception("request failed")
         db.log_delivery(
-            chat_id, topic[: config.MAX_TOPIC_LENGTH], None, None, None, None, error=str(exc)[:200]
+            chat_id, (topic or text)[: config.MAX_TOPIC_LENGTH], None, None, None, None,
+            error=str(exc)[:200],
         )
+        record("error", topic=topic, error=f"{type(exc).__name__}: {exc}"[:500])
         await message.reply_text("Something went wrong generating that. Please try again shortly.")
     finally:
         typing.cancel()
@@ -162,6 +209,7 @@ def main() -> None:
     app.add_handler(CommandHandler("help", help_command, filters=allowed))
     app.add_handler(CommandHandler("me", me, filters=allowed))
     app.add_handler(MessageHandler(allowed & filters.TEXT & ~filters.COMMAND, handle_text))
+    app.add_handler(MessageHandler(~allowed, log_blocked))
     log.info("Starting bot (allowlist size: %d)", len(config.ALLOWED_CHAT_IDS))
     app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
