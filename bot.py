@@ -21,6 +21,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("bitu")
 
 TELEGRAM_LIMIT = 4000
+PURGE_INTERVAL_SECONDS = 6 * 60 * 60
 busy_chats: set[int] = set()
 
 HELP_TEXT = (
@@ -197,6 +198,28 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         busy_chats.discard(chat_id)
 
 
+async def purge_loop() -> None:
+    while True:
+        try:
+            deleted = await asyncio.to_thread(db.purge_logs, config.LOG_RETENTION_DAYS)
+            if deleted:
+                log.info("Purged %d log rows older than %d days", deleted, config.LOG_RETENTION_DAYS)
+        except Exception:
+            log.exception("log purge failed")
+        await asyncio.sleep(PURGE_INTERVAL_SECONDS)
+
+
+async def on_startup(app: Application) -> None:
+    if config.LOG_RETENTION_DAYS > 0:
+        app.bot_data["purge_task"] = asyncio.create_task(purge_loop())
+
+
+async def on_shutdown(app: Application) -> None:
+    task = app.bot_data.get("purge_task")
+    if task:
+        task.cancel()
+
+
 def main() -> None:
     if not config.ALLOWED_CHAT_IDS:
         raise RuntimeError("ALLOWED is empty: refusing to start with no allowlist")
@@ -204,7 +227,14 @@ def main() -> None:
     db.init()
     allowed = filters.ChatType.PRIVATE & filters.Chat(chat_id=list(config.ALLOWED_CHAT_IDS))
 
-    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).concurrent_updates(True).build()
+    app = (
+        Application.builder()
+        .token(config.TELEGRAM_BOT_TOKEN)
+        .concurrent_updates(True)
+        .post_init(on_startup)
+        .post_shutdown(on_shutdown)
+        .build()
+    )
     app.add_handler(CommandHandler("start", start, filters=allowed))
     app.add_handler(CommandHandler("help", help_command, filters=allowed))
     app.add_handler(CommandHandler("me", me, filters=allowed))
