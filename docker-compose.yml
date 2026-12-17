@@ -5,6 +5,7 @@ services:
     volumes:
       - bitu-data:/app/data
       - ./prompts:/app/prompts:ro
+      - ./exports:/app/exports
     restart: unless-stopped
 
 volumes:
