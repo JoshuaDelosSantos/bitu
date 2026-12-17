@@ -4,6 +4,7 @@ services:
     env_file: .env
     volumes:
       - bitu-data:/app/data
+      - ./prompts:/app/prompts:ro
     restart: unless-stopped
 
 volumes:
