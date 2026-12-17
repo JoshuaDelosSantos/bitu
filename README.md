@@ -1,0 +1,76 @@
+# Bitu
+
+## Overview
+- Telegram bot that sends short, sourced news updates on any topic you give it
+- Send a topic (for example `AI` or `Melbourne property market`) and get a digest back
+- Claude Haiku works out the topic from your message
+- Claude Sonnet researches it with web search and writes the digest
+- Each reply ends with real token usage and search count
+- Runs in Docker, aimed at a Raspberry Pi 5 (arm64), using Telegram long polling so no public IP is needed
+- Only allowlisted Telegram chat IDs get a response
+- Scheduled updates are planned. `digest.py` is Telegram-agnostic so a scheduler can call it later
+
+## Quick setup
+- Create a bot with `@BotFather` on Telegram and copy the token
+- Get your numeric chat ID from `@userinfobot`
+- Create an Anthropic API key in the Anthropic console
+- Create `.env` in the project root (never commit it):
+  ```
+  ANTHROPIC=your-anthropic-api-key
+  TELEGRAMBOT=your-telegram-bot-token
+  ALLOWED=your-chat-id
+  ```
+- `ALLOWED` takes comma-separated chat IDs. The bot refuses to start if it is empty
+- Start: `docker compose up -d --build`
+- Logs: `docker compose logs -f`
+- Stop: `docker compose down`
+- Message the bot on Telegram with any topic
+- Only one process can poll a bot token at a time, so stop the container before running `bot.py` locally
+
+## Commands
+- Any text: treated as a topic, and returns a digest
+- `/start`: greeting and help
+- `/help`: usage examples
+- `/me`: your time zone, topics and times, and 30-day usage
+
+## Config locations
+- `.env`: secrets and the allowlist (`ANTHROPIC`, `TELEGRAMBOT`, `ALLOWED`). Optional: `DIGEST_MODEL`, `INTENT_MODEL`, `DB_PATH`
+- `config.py`: models, limits, web search settings, blocked domains, `CONTEXT_MESSAGES`, default time zone, file paths
+- `prompts/digest.md`: system prompt for the digest. Tone, depth, sources, layout and length are edited here
+- `prompts/intent.md`: system prompt for topic extraction
+- `docker-compose.yml`: the `prompts/` folder is mounted read-only, so prompt edits apply on the next request without a rebuild
+- Code or `config.py` changes need `docker compose up -d --build`
+- SQLite database: Docker named volume `bitu_bitu-data`, at `/app/data/bitu.db` inside the container
+
+## Project layout
+- `bot.py`: Telegram handlers and message sending
+- `digest.py`: generates a digest. Run `python digest.py "AI"` for a terminal test (needs a local `.venv` with `pip install -r requirements.txt`)
+- `intent.py`: classifies a message and extracts the topic
+- `db.py`: SQLite schema and queries (`users`, `messages`, `subscriptions`, `deliveries`)
+- `config.py`: settings
+- `prompts/`: system prompts
+
+## Example output
+```
+AI digest, 17 Dec
+
+US states sue AI developers over "ultrahazardous" risks
+Reuters reports that five states have sued OpenAI, Anthropic, Google and
+others, seeking a court order to block release of AI systems until
+independent monitors verify they are "reasonably safe". ...
+Source: Reuters via Investing.com
+
+Google pays US$1 billion over Gemini and children
+Google agreed to pay US$1 billion after being accused of rolling out
+Gemini to users under 13 without parental consent. ...
+Source: Reuters via HuffPost
+
+tokens in 47,975 · out 2,661 · searches 3
+```
+- Headlines are bold and sources are links in Telegram
+
+## Notes
+- One digest uses roughly 40-50k input tokens, mostly web search results. Check the footer to see real cost
+- Limits in `config.py` that are enforced today: `MAX_DIGESTS_PER_HOUR`, `MAX_TOPIC_LENGTH`, `WEB_SEARCH_MAX_USES`, `DIGEST_MAX_TOKENS`
+- Not enforced yet: `MIN_INTERVAL_HOURS`, `MAX_RUNS_PER_DAY`, `MAX_SUBS_PER_USER`, `SPEND_CAP_USD_MONTHLY`. They are reserved for scheduling
+- Set a monthly spend limit in the Anthropic console as a backstop
