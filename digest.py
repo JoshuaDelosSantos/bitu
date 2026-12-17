@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from anthropic import AsyncAnthropic
 
 import config
+from pricing import add_costs, response_cost
 
 log = logging.getLogger("bitu")
 claude = AsyncAnthropic(api_key=config.ANTHROPIC_API_KEY)
@@ -20,6 +21,7 @@ class Digest:
     tokens_in: int
     tokens_out: int
     searches: int
+    cost_usd: float | None
 
 
 def _user_message(topic: str, max_items: int | None, recent_headlines: list[str]) -> str:
@@ -51,6 +53,7 @@ async def generate_digest(
     }]
 
     tokens_in = tokens_out = searches = 0
+    cost: float | None = 0.0
     text = ""
     for _ in range(MAX_PAUSE_CONTINUATIONS + 1):
         response = await claude.messages.create(
@@ -68,6 +71,7 @@ async def generate_digest(
         )
         tokens_out += usage.output_tokens
         searches += usage.server_tool_use.web_search_requests if usage.server_tool_use else 0
+        cost = add_costs(cost, response_cost(config.DIGEST_MODEL, usage))
         text += "".join(b.text for b in response.content if b.type == "text")
 
         if response.stop_reason != "pause_turn":
@@ -76,11 +80,12 @@ async def generate_digest(
             break
         messages.append({"role": "assistant", "content": response.content})
 
-    return Digest(text.strip(), tokens_in, tokens_out, searches)
+    return Digest(text.strip(), tokens_in, tokens_out, searches, cost)
 
 
 if __name__ == "__main__":
     topic = " ".join(sys.argv[1:]) or "AI"
     result = asyncio.run(generate_digest(topic))
     print(result.text)
-    print(f"\n[in {result.tokens_in} · out {result.tokens_out} · searches {result.searches}]")
+    cost = f" · ~${result.cost_usd:.3f}" if result.cost_usd is not None else ""
+    print(f"\n[in {result.tokens_in} · out {result.tokens_out} · searches {result.searches}{cost}]")
