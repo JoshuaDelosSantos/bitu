@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from anthropic import AsyncAnthropic
 
 import config
-
+from pricing import response_cost
 claude = AsyncAnthropic(api_key=config.ANTHROPIC_API_KEY)
 
 ROUTE_TOOL = {
@@ -28,7 +28,7 @@ class Intent:
     topic: str
     tokens_in: int
     tokens_out: int
-
+    cost_usd: float | None
 
 def _clean_topic(topic: str) -> str:
     return re.sub(r"\s+", " ", topic).strip()[: config.MAX_TOPIC_LENGTH]
@@ -58,4 +58,4 @@ async def classify(text: str, history: list[dict] | None = None) -> Intent:
     topic = _clean_topic(str(call.input.get("topic", ""))) if call else ""
     if kind != "digest" or not topic:
         kind, topic = "other", ""
-    return Intent(kind, topic, tokens_in, usage.output_tokens)
+    return Intent(kind, topic, tokens_in, usage.output_tokens, response_cost(config.INTENT_MODEL, usage))
