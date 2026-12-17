@@ -42,12 +42,26 @@
 - Code or `config.py` changes need `docker compose up -d --build`
 - SQLite database: Docker named volume `bitu_bitu-data`, at `/app/data/bitu.db` inside the container
 
+## Logs
+- Every request is logged to the SQLite `logs` table, whatever the outcome
+- Events: `ok`, `error`, `other` (not a topic), `rate_limited`, `blocked` (not on allowlist, no reply sent), `command`
+- Fields: date, chat ID, username, query, topic, digest output, tokens, searches, cost, error, duration
+- View in the terminal (default last 24h):
+  - `docker compose exec bitu python logs.py`
+  - `docker compose exec bitu python logs.py --last 7d` (units `h` or `d`)
+  - `docker compose exec bitu python logs.py --since 2026-12-01` (local date)
+- Export CSV to `./exports/` on your machine:
+  - `docker compose exec bitu python logs.py --last 30d --csv exports/logs.csv`
+- Dates are shown in `DEFAULT_TZ` (stored as UTC). The terminal view shortens text. The CSV has the full query and output
+- `exports/` is git-ignored because it holds your queries and digests. `LOG_QUERY_MAX_CHARS` in `config.py` caps stored query length
+
 ## Project layout
 - `bot.py`: Telegram handlers and message sending
+- `logs.py`: view and export the request log
 - `digest.py`: generates a digest. Run `python digest.py "AI"` for a terminal test (needs a local `.venv` with `pip install -r requirements.txt`)
 - `intent.py`: classifies a message and extracts the topic
 - `pricing.py`: works out the USD cost of each API response from the prices in `config.py`
-- `db.py`: SQLite schema and queries (`users`, `messages`, `subscriptions`, `deliveries`)
+- `db.py`: SQLite schema and queries (`users`, `messages`, `subscriptions`, `deliveries`, `logs`)
 - `config.py`: settings
 - `prompts/`: system prompts
 
