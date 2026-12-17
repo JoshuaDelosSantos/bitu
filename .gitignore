@@ -5,6 +5,8 @@
 
 # Data
 data/
+exports/*
+!exports/.gitkeep
 *.db
 *.db-wal
 *.db-shm
