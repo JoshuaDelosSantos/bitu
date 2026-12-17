@@ -37,6 +37,7 @@ MAX_SUBS_PER_USER = 10
 MAX_TOPIC_LENGTH = 100
 MAX_DIGESTS_PER_HOUR = 6
 SPEND_CAP_USD_MONTHLY = 10.0
+LOG_QUERY_MAX_CHARS = 1000
 
 # Past messages sent to the intent model as context. 0 = every message stands alone.
 CONTEXT_MESSAGES = 0
