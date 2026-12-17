@@ -138,6 +138,15 @@ def log_event(
         log.exception("failed to write log row")
 
 
+def purge_logs(days: int) -> int:
+    """Delete log rows older than `days`. Returns the number deleted."""
+    with closing(_connect()) as conn, conn:
+        cursor = conn.execute(
+            "DELETE FROM logs WHERE created_at < datetime('now', ?)", (f"-{days} days",)
+        )
+        return cursor.rowcount
+
+
 def query_logs(since_utc: str) -> list[dict]:
     """Rows at or after since_utc ('YYYY-MM-DD HH:MM:SS', UTC), oldest first."""
     with closing(_connect()) as conn:
