@@ -35,7 +35,22 @@ MIN_INTERVAL_HOURS = 1
 MAX_RUNS_PER_DAY = 5
 MAX_SUBS_PER_USER = 10
 MAX_TOPIC_LENGTH = 100
+MAX_DIGESTS_PER_HOUR = 6
 SPEND_CAP_USD_MONTHLY = 10.0
+
+# Past messages sent to the intent model as context. 0 = every message stands alone.
+CONTEXT_MESSAGES = 0
+
+# Digest generation
+DEFAULT_TZ = "Australia/Melbourne"
+DIGEST_MAX_TOKENS = 4000
+WEB_SEARCH_MAX_USES = 5
+WEB_SEARCH_BLOCKED_DOMAINS = [
+    "reddit.com", "x.com", "twitter.com", "facebook.com",
+    "instagram.com", "tiktok.com", "quora.com",
+]
+RECENT_HEADLINES_DAYS = 3
+RECENT_HEADLINES_MAX = 40
 
 # Paths
 DB_PATH = Path(os.environ.get("DB_PATH", BASE_DIR / "data" / "bitu.db"))
