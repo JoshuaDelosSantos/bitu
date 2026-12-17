@@ -35,7 +35,7 @@
 
 ## Config locations
 - `.env`: secrets and the allowlist (`ANTHROPIC`, `TELEGRAMBOT`, `ALLOWED`). Optional: `DIGEST_MODEL`, `INTENT_MODEL`, `DB_PATH`
-- `config.py`: models, limits, web search settings, blocked domains, `CONTEXT_MESSAGES`, default time zone, file paths
+- `config.py`: models, prices (`PRICING_PER_MTOK`), limits, web search settings, blocked domains, `CONTEXT_MESSAGES`, default time zone, file paths
 - `prompts/digest.md`: system prompt for the digest. Tone, depth, sources, layout and length are edited here
 - `prompts/intent.md`: system prompt for topic extraction
 - `docker-compose.yml`: the `prompts/` folder is mounted read-only, so prompt edits apply on the next request without a rebuild
@@ -46,6 +46,7 @@
 - `bot.py`: Telegram handlers and message sending
 - `digest.py`: generates a digest. Run `python digest.py "AI"` for a terminal test (needs a local `.venv` with `pip install -r requirements.txt`)
 - `intent.py`: classifies a message and extracts the topic
+- `pricing.py`: works out the USD cost of each API response from the prices in `config.py`
 - `db.py`: SQLite schema and queries (`users`, `messages`, `subscriptions`, `deliveries`)
 - `config.py`: settings
 - `prompts/`: system prompts
@@ -65,12 +66,14 @@ Google agreed to pay US$1 billion after being accused of rolling out
 Gemini to users under 13 without parental consent. ...
 Source: Reuters via HuffPost
 
-tokens in 47,975 · out 2,661 · searches 3
+tokens in 47,975 · out 2,661 · searches 3 · ~$0.153
 ```
 - Headlines are bold and sources are links in Telegram
+- The `~$` figure is an estimate from list prices (tokens plus $0.01 per web search). The Anthropic SDK does not report per-request cost
 
 ## Notes
-- One digest uses roughly 40-50k input tokens, mostly web search results. Check the footer to see real cost
+- One digest uses roughly 30-50k input tokens, mostly web search results, and costs about $0.10-0.15
+- If you change `DIGEST_MODEL` or `INTENT_MODEL`, add that model to `PRICING_PER_MTOK` or the cost is left out of the footer
 - Limits in `config.py` that are enforced today: `MAX_DIGESTS_PER_HOUR`, `MAX_TOPIC_LENGTH`, `WEB_SEARCH_MAX_USES`, `DIGEST_MAX_TOKENS`
 - Not enforced yet: `MIN_INTERVAL_HOURS`, `MAX_RUNS_PER_DAY`, `MAX_SUBS_PER_USER`, `SPEND_CAP_USD_MONTHLY`. They are reserved for scheduling
 - Set a monthly spend limit in the Anthropic console as a backstop
